@@ -9,7 +9,7 @@ import streamlit as st
 import yfinance as yf
 
 APP_NAME = "분석기 by kijungnam"
-VERSION = "V3.1.3"
+VERSION = "V3.1.4"
 st.set_page_config(page_title=f"{APP_NAME} {VERSION}", page_icon="📈", layout="wide", initial_sidebar_state="collapsed")
 
 st.markdown("""
@@ -37,9 +37,11 @@ st.markdown("""
 .explain{padding:.85rem 1rem;border-left:3px solid #38bdf8;background:#101a2b;border-radius:8px;color:#cbd5e1}
 .briefing{padding:1rem 1.05rem;border:1px solid #2d405d;border-radius:14px;background:linear-gradient(135deg,#101a2b,#0e1726);line-height:1.65}
 .pullback{padding:.9rem 1rem;border:1px solid #2c3d56;border-radius:14px;background:#111827}
+.entry-card{padding:1rem 1.05rem;border:1px solid #2f4d69;border-radius:16px;background:linear-gradient(135deg,#102033,#0d1726);margin:.65rem 0}.entry-range{font-size:1.72rem;font-weight:850;color:#f8fafc;white-space:nowrap;font-variant-numeric:tabular-nums}.entry-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:.65rem;margin-top:.7rem}.entry-item{padding:.65rem .7rem;border:1px solid rgba(148,163,184,.17);border-radius:11px;background:rgba(15,23,42,.55)}.entry-item .label{font-size:.7rem;color:#94a3b8}.entry-item .num{font-size:.98rem;font-weight:760;color:#f8fafc;white-space:normal}.return-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:.65rem;margin:.5rem 0 .8rem}.return-card{padding:.72rem .8rem;border:1px solid #26354b;border-radius:12px;background:#111827}.return-card .period{font-size:.72rem;color:#94a3b8}.return-card .ret{font-size:1.12rem;font-weight:800;font-variant-numeric:tabular-nums}
 div[data-testid="stTabs"] button{min-height:46px;white-space:nowrap}
 @media(max-width:1100px){.market-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:760px){
+.entry-grid,.return-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
 .block-container{padding:.85rem .5rem 4rem}.hero{padding:1rem}.market-grid{grid-template-columns:1fr;gap:.5rem}.market-panel{min-height:auto}.market-row{grid-template-columns:minmax(88px,1.25fr) minmax(80px,.85fr) minmax(64px,.7fr)}.card{padding:.55rem}.card .value{font-size:.92rem}.card .name{font-size:.67rem}.status-score{font-size:1.55rem}.gauge-score{font-size:1.8rem}.stButton button{min-height:46px}
 }
 </style>
@@ -173,6 +175,19 @@ def safe_num(v, default=None):
 
 def clamp(v): return float(np.clip(v, 0, 100))
 def pct_return(s, days): return (float(s.iloc[-1] / s.iloc[-days] - 1) * 100) if len(s) >= days else 0.0
+
+def calendar_return(close, calendar_days):
+    close = close.dropna()
+    if len(close) < 2:
+        return None
+    last_time = close.index[-1]
+    cutoff = last_time - pd.Timedelta(days=calendar_days)
+    prior = close.loc[close.index <= cutoff]
+    if prior.empty:
+        return None
+    base = float(prior.iloc[-1])
+    current = float(close.iloc[-1])
+    return (current / base - 1) * 100 if base else None
 def smooth_score(value, scale): return clamp(50 + 45 * np.tanh(value / scale))
 def level(s): return "강함" if s >= 80 else "양호" if s >= 65 else "중립" if s >= 45 else "약함" if s >= 30 else "매우 약함"
 def strength_label(s): return "매우 강함" if s >= 80 else "강함" if s >= 65 else "보통" if s >= 45 else "약함"
@@ -262,6 +277,7 @@ def analyze(hist,info,zones):
     ma_gap=(p/x.MA20-1)*100; ma50_gap=(p/x.MA50-1)*100; ma200_gap=(p/x.MA200-1)*100
     ma_alignment="정배열" if x.MA20>x.MA50>x.MA200 else "역배열" if x.MA20<x.MA50<x.MA200 else "혼조 배열"
     ret20=pct_return(hist.Close,20); ret126=pct_return(hist.Close,126); ret252=pct_return(hist.Close,252)
+    ret7=calendar_return(hist.Close,7); ret30=calendar_return(hist.Close,30); ret90=calendar_return(hist.Close,90); ret365=calendar_return(hist.Close,365)
     macd_state="상승 우위" if x.MACD>x.SIGNAL else "하락 우위"
     positive=[]; caution=[]
     (positive if long_score>=55 else caution).append(f"장기 추세 {level(long_score)} ({long_score:.0f}점)")
@@ -277,10 +293,49 @@ def analyze(hist,info,zones):
     support=zones["supports"][0] if zones["supports"] else None; resistance=zones["resistances"][0] if zones["resistances"] else None
     support_dist=abs(support["distance"]) if support else 10; trend_bonus=(long_score+short_score)/2
     pullback=clamp(78-abs(ma_gap-1.5)*8-max(rsi-65,0)*2.5+(trend_bonus-50)*.45+(volume-50)*.15-max(atr_pct-5,0)*4-min(support_dist,8)*2)
-    buy_low=support["low"] if support else float(x.MA20)-zones["atr"]*.25; buy_high=support["high"] if support else float(x.MA20)+zones["atr"]*.25
-    stop=(support["low"]-zones["atr"]*.7) if support else p-zones["atr"]*2
-    target=resistance["center"] if resistance else p+zones["atr"]*3
-    return {"overall":round(overall),"fundamental":round(fundamental),"technical":round(technical),"long":round(long_score),"short":round(short_score),"momentum":round(momentum),"volume":round(volume),"volatility":round(volatility),"profitability":round(profitability),"growth":round(growth_score),"health":round(health),"valuation":round(valuation),"rsi":rsi,"confidence":confidence,"ma_gap":ma_gap,"ma50_gap":ma50_gap,"ma200_gap":ma200_gap,"ma_alignment":ma_alignment,"macd_state":macd_state,"vol_ratio":vol_ratio,"ret20":ret20,"ret126":ret126,"ret252":ret252,"positive":positive[:5],"caution":caution[:5],"horizon_short":round(horizon_short),"horizon_mid":round(horizon_mid),"horizon_long":round(horizon_long),"fundamental_basis":fundamental_basis,"long_basis":long_basis,"short_basis":short_basis,"atr_pct":atr_pct,"pullback":round(pullback),"buy_low":buy_low,"buy_high":buy_high,"stop":stop,"target":target}
+
+    # 진입 참고구간: 추세, 눌림목, 지지구간, 20일선과 ATR을 함께 결합합니다.
+    atr = zones["atr"]
+    ma20 = float(x.MA20) if pd.notna(x.MA20) else p
+    support_score = support["score"] if support else 45
+    support_center = support["center"] if support else ma20
+    trend_score = .55*long_score + .45*short_score
+    entry_score = clamp(.34*pullback + .28*trend_score + .20*support_score + .18*technical)
+    ma_weight = .42 if trend_score >= 65 else .30 if trend_score >= 48 else .18
+    support_weight = 1 - ma_weight
+    entry_center = support_center*support_weight + ma20*ma_weight
+    if pullback >= 70 and short_score >= 58:
+        entry_center = .75*entry_center + .25*min(p, ma20 + .35*atr)
+    elif short_score < 42:
+        entry_center -= .20*atr
+    half_width = max(.32*atr, p*.0045)
+    entry_low = entry_center - half_width
+    entry_high = entry_center + half_width
+    if entry_low > p + .20*atr:
+        entry_low, entry_high = p-.15*atr, p+.20*atr
+    entry_low=max(entry_low,0.01); entry_high=max(entry_high,entry_low)
+    stop_base = support["low"] if support else min(entry_low,ma20-.35*atr)
+    stop=stop_base-.70*atr
+    target=resistance["center"] if resistance else max(p,entry_high)+3*atr
+    entry_mid=(entry_low+entry_high)/2
+    rr=(target-entry_mid)/(entry_mid-stop) if entry_mid>stop and target>entry_mid else None
+    breakout=resistance["high"]+.15*atr if resistance else target-.5*atr
+    if p < entry_low:
+        entry_status="현재가는 참고구간 아래 · 반등 확인 필요"
+    elif p <= entry_high:
+        entry_status="현재가가 참고구간 안에 있음"
+    else:
+        gap=(p/entry_high-1)*100
+        entry_status=f"현재가는 참고구간 상단보다 {gap:.1f}% 높음"
+    entry_label="우호적" if entry_score>=72 and overall>=60 else "관찰" if entry_score>=52 else "보수적"
+    entry_basis=[
+        f"추세 종합 {trend_score:.0f}점 (장기 {long_score:.0f} · 단기 {short_score:.0f})",
+        f"AI 눌림목 {pullback:.0f}점 · 20일선 이격도 {ma_gap:+.2f}%",
+        f"가까운 지지 강도 {support_score:.0f}점" if support else "가까운 지지구간이 부족하여 20일선과 ATR 중심",
+        f"ATR {atr_pct:.2f}%를 이용해 구간 폭과 무효화선을 조정",
+    ]
+    buy_low,buy_high=entry_low,entry_high
+    return {"overall":round(overall),"fundamental":round(fundamental),"technical":round(technical),"long":round(long_score),"short":round(short_score),"momentum":round(momentum),"volume":round(volume),"volatility":round(volatility),"profitability":round(profitability),"growth":round(growth_score),"health":round(health),"valuation":round(valuation),"rsi":rsi,"confidence":confidence,"ma_gap":ma_gap,"ma50_gap":ma50_gap,"ma200_gap":ma200_gap,"ma_alignment":ma_alignment,"macd_state":macd_state,"vol_ratio":vol_ratio,"ret20":ret20,"ret126":ret126,"ret252":ret252,"ret7":ret7,"ret30":ret30,"ret90":ret90,"ret365":ret365,"positive":positive[:5],"caution":caution[:5],"horizon_short":round(horizon_short),"horizon_mid":round(horizon_mid),"horizon_long":round(horizon_long),"fundamental_basis":fundamental_basis,"long_basis":long_basis,"short_basis":short_basis,"atr_pct":atr_pct,"pullback":round(pullback),"buy_low":buy_low,"buy_high":buy_high,"stop":stop,"target":target,"entry_score":round(entry_score),"entry_label":entry_label,"entry_status":entry_status,"entry_basis":entry_basis,"breakout":breakout,"rr":rr}
 
 def briefing(symbol,s,zones,temp_label):
     trend="상승 추세가 우세" if s["technical"]>=65 else "방향성이 혼조" if s["technical"]>=45 else "하락 압력이 우세"
@@ -474,6 +529,13 @@ try:
     tabs=st.tabs(["종합 분석","장·단기 추세","AI 눌림목","지지·저항","통합 차트","재무·밸류","뉴스 요약","매크로 영향"])
     with tabs[0]:
         cs=st.columns(4); cs[0].metric("종합점수",f'{s["overall"]}/100',level(s["overall"])); cs[1].metric("펀더멘털",f'{s["fundamental"]}/100',level(s["fundamental"])); cs[2].metric("테크니컬",f'{s["technical"]}/100',level(s["technical"])); cs[3].metric("RSI (14)",f'{s["rsi"]:.1f}')
+        rr_text=f'{s["rr"]:.2f}:1' if s.get("rr") is not None else "—"
+        entry_html = f'<div class="entry-card"><div class="muted">추세 · AI 눌림목 · 지지/저항 종합</div><div style="display:flex;justify-content:space-between;gap:1rem;align-items:end;flex-wrap:wrap"><div><div style="font-weight:780;color:#cbd5e1">추천 진입 참고가격대</div><div class="entry-range">{fmt(s["buy_low"],"money")} ~ {fmt(s["buy_high"],"money")}</div></div><div style="text-align:right"><div class="muted">진입 적합도</div><div style="font-size:1.25rem;font-weight:820">{s["entry_score"]}/100 · {s["entry_label"]}</div></div></div><div class="entry-grid"><div class="entry-item"><div class="label">현재가 위치</div><div class="num">{s["entry_status"]}</div></div><div class="entry-item"><div class="label">무효화 참고선</div><div class="num">{fmt(s["stop"],"money")}</div></div><div class="entry-item"><div class="label">다음 목표 참고선</div><div class="num">{fmt(s["target"],"money")}</div></div><div class="entry-item"><div class="label">예상 보상/위험</div><div class="num">{rr_text}</div></div></div></div>'
+        st.markdown(entry_html,unsafe_allow_html=True)
+        with st.expander("추천 진입가격 산출 근거", expanded=False):
+            for item in s["entry_basis"]: st.write(f"• {item}")
+            st.write(f'• 돌파 추종 시에는 {fmt(s["breakout"],"money")} 위 안착과 거래량 증가를 별도로 확인합니다.')
+            st.caption("추천 진입가격은 자동 계산된 참고구간이며 체결 보장이나 투자 권유가 아닙니다.")
         st.markdown(f'<div class="explain"><b>종합점수 해석</b><br>펀더멘털 45%와 테크니컬 55%를 결합했습니다. 현재 평가는 <b>{signal}</b>입니다.<br><br><b>펀더멘털</b><br>수익성·성장성·재무건전성·밸류에이션을 평가한 기업 기초체력 점수입니다.<br><br><b>테크니컬</b><br>장·단기 추세, 모멘텀, 거래량과 변동성 안정성을 평가합니다.<br><br><b>RSI 해석</b><br>'+ ("70 이상으로 단기 과열 가능성이 있습니다. 강한 상승장에서는 높은 RSI가 지속될 수 있습니다." if s["rsi"]>=70 else "30 이하로 과매도 가능성이 있습니다. 반등을 보장하는 신호는 아닙니다." if s["rsi"]<=30 else "30~70 사이의 중립 범위입니다.")+'</div>',unsafe_allow_html=True)
         with st.expander("점수 산출 근거 자세히 보기",expanded=True):
             st.markdown(f"""**종합점수 {s['overall']}점이 나온 이유**
@@ -502,6 +564,15 @@ RSI는 기업의 우열점수가 아니라 최근 상승·하락 에너지의 �
             else: st.info("현재 계산상 뚜렷한 주의 요인이 없습니다.")
         st.markdown("#### 투자기간별 참고")
         hc=st.columns(3); hc[0].metric("단기 관점",f'{s["horizon_short"]}/100',level(s["horizon_short"])); hc[1].metric("중기 관점",f'{s["horizon_mid"]}/100',level(s["horizon_mid"])); hc[2].metric("장기 관점",f'{s["horizon_long"]}/100',level(s["horizon_long"]))
+        def ret_card(period,value):
+            if value is None:
+                text,cls="N/A","neutral"
+            else:
+                text=f"{value:+.2f}%"; cls="up" if value>=0 else "down"
+            return f'<div class="return-card"><div class="period">{period} 가격 변화</div><div class="ret {cls}">{text}</div></div>'
+        returns_html='<div class="return-grid">'+ret_card("최근 7일",s.get("ret7"))+ret_card("최근 1개월",s.get("ret30"))+ret_card("최근 3개월",s.get("ret90"))+ret_card("최근 1년",s.get("ret365"))+'</div>'
+        st.markdown(returns_html,unsafe_allow_html=True)
+        st.caption("기간 수익률은 각 기간 시작일과 가장 가까운 이전 거래일 종가 대비 현재 종가 변화율입니다.")
         if relative is not None: st.metric("최근 3개월 시장 대비 상대강도",f"{relative:+.2f}%",f"기준: {benchmark}")
         else: st.caption("시장 대비 상대강도 데이터를 불러오지 못했습니다.")
         st.caption("모든 점수는 공개 데이터 기반 참고지표이며 투자 권유가 아닙니다.")
@@ -528,7 +599,7 @@ RSI는 기업의 우열점수가 아니라 최근 상승·하락 에너지의 �
         with a:
             st.markdown(f'<div class="pullback"><div class="muted">AI 눌림목 점수</div><div class="gauge-score">{s["pullback"]}/100</div><div class="gauge-track"><div class="gauge-fill" style="width:{s["pullback"]}%"></div></div><b>{"양호한 눌림목" if s["pullback"]>=70 else "관찰 구간" if s["pullback"]>=50 else "추격·추세훼손 주의"}</b></div>',unsafe_allow_html=True)
         with b:
-            m1,m2,m3,m4=st.columns(4); m1.metric("현재가",fmt(p,"money")); m2.metric("관심구간 하단",fmt(s["buy_low"],"money")); m3.metric("관심구간 상단",fmt(s["buy_high"],"money")); m4.metric("무효화 참고선",fmt(s["stop"],"money"))
+            m1,m2,m3,m4=st.columns(4); m1.metric("현재가",fmt(p,"money")); m2.metric("추천 진입 하단",fmt(s["buy_low"],"money")); m3.metric("추천 진입 상단",fmt(s["buy_high"],"money")); m4.metric("무효화 참고선",fmt(s["stop"],"money"))
             st.markdown(f'<div class="explain">RSI {s["rsi"]:.1f}, 20일선 이격도 {s["ma_gap"]:+.2f}%, 거래량비 {s["vol_ratio"]:.2f}배, ATR {s["atr_pct"]:.2f}%를 함께 반영했습니다. 목표 참고선은 다음 저항대 기준 {fmt(s["target"],"money")}입니다.</div>',unsafe_allow_html=True)
 
     with tabs[3]:
