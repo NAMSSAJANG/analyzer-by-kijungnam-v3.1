@@ -9,7 +9,7 @@ import streamlit as st
 import yfinance as yf
 
 APP_NAME = "분석기 by kijungnam"
-VERSION = "V3.1.1"
+VERSION = "V3.1.3"
 st.set_page_config(page_title=f"{APP_NAME} {VERSION}", page_icon="📈", layout="wide", initial_sidebar_state="collapsed")
 
 st.markdown("""
@@ -23,6 +23,8 @@ st.markdown("""
 .market-status{padding:1rem 1.1rem;border:1px solid #26354b;border-radius:16px;background:#0f172a;margin-bottom:.7rem;min-height:190px}
 .status-score{font-size:2rem;font-weight:850}.status-label{font-size:1.05rem;font-weight:750}.muted{color:#94a3b8;font-size:.79rem}
 .card{min-width:0;padding:.75rem;border:1px solid #26354b;border-radius:14px;background:#111827}
+.index-card{border:1px solid #26354b;border-radius:16px;background:#111827;padding:.78rem .85rem .45rem;overflow:hidden;min-height:178px}
+.index-head{display:flex;justify-content:space-between;gap:.5rem;align-items:flex-start}.index-name{font-size:.93rem;font-weight:780;color:#f8fafc;white-space:nowrap}.index-price{font-size:.95rem;font-weight:760;color:#f8fafc;white-space:nowrap;font-variant-numeric:tabular-nums}.index-meta{font-size:.69rem;color:#94a3b8;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:.18rem}.index-change{font-size:.82rem;font-weight:750;white-space:nowrap}.search-result{padding:.55rem .7rem;border:1px solid #26354b;border-radius:10px;background:#0f172a;margin:.25rem 0}
 .card .name{color:#94a3b8;font-size:.78rem}.card .value{font-size:1.18rem;font-weight:780;margin:.18rem 0;white-space:nowrap;font-variant-numeric:tabular-nums}.up{color:#34d399}.down{color:#fb7185}.neutral{color:#fbbf24}
 .market-panel{border:1px solid #26354b;border-radius:16px;background:#0f172a;padding:.75rem .85rem;min-height:250px}
 .market-panel-title{font-size:1rem;font-weight:780;color:#f8fafc;margin-bottom:.35rem}
@@ -147,6 +149,21 @@ def stock_data(symbol):
     hist["ATR"] = tr.rolling(14).mean()
     return hist, info, news
 
+@st.cache_data(ttl=600, show_spinner=False)
+def relative_strength(symbol):
+    benchmark = "^KS11" if symbol.endswith((".KS", ".KQ")) else "^GSPC"
+    try:
+        data = yf.download([symbol, benchmark], period="6mo", auto_adjust=True, progress=False, group_by="ticker", threads=True)
+        stock = data[symbol]["Close"].dropna(); market = data[benchmark]["Close"].dropna()
+        days = min(63, len(stock)-1, len(market)-1)
+        if days < 20:
+            return None, benchmark
+        stock_ret = (stock.iloc[-1] / stock.iloc[-days] - 1) * 100
+        market_ret = (market.iloc[-1] / market.iloc[-days] - 1) * 100
+        return float(stock_ret - market_ret), benchmark
+    except Exception:
+        return None, benchmark
+
 def safe_num(v, default=None):
     try:
         v = float(v)
@@ -158,6 +175,7 @@ def clamp(v): return float(np.clip(v, 0, 100))
 def pct_return(s, days): return (float(s.iloc[-1] / s.iloc[-days] - 1) * 100) if len(s) >= days else 0.0
 def smooth_score(value, scale): return clamp(50 + 45 * np.tanh(value / scale))
 def level(s): return "강함" if s >= 80 else "양호" if s >= 65 else "중립" if s >= 45 else "약함" if s >= 30 else "매우 약함"
+def strength_label(s): return "매우 강함" if s >= 80 else "강함" if s >= 65 else "보통" if s >= 45 else "약함"
 
 def fmt(v, kind="number"):
     if v is None or not math.isfinite(float(v)): return "—"
@@ -200,6 +218,8 @@ def support_resistance(hist):
     for key,w in (("MA20",1.0),("MA50",1.15),("MA200",1.35)):
         v=safe_num(last.get(key))
         if v: candidates.append((v,w,key))
+    if not candidates:
+        return {"supports":[],"resistances":[],"current":None,"atr":atr,"atr_pct":atr/p*100}
     tolerance=max(atr*.65,p*.006); clusters=[]
     for price,weight,reason in sorted(candidates):
         if clusters and abs(price-clusters[-1]["center"])<=tolerance:
@@ -209,37 +229,58 @@ def support_resistance(hist):
     for c in clusters:
         band=max(atr*.28,c["center"]*.0035); strength=clamp(18+c["weight"]*11+c["touches"]*4)
         zones.append({"center":c["center"],"low":c["center"]-band,"high":c["center"]+band,"score":round(strength),"reasons":list(dict.fromkeys(c["reasons"]))[:4],"distance":(c["center"]/p-1)*100})
-    return {
-        "supports":sorted([z for z in zones if z["center"]<p],key=lambda z:z["center"],reverse=True)[:3],
-        "resistances":sorted([z for z in zones if z["center"]>=p],key=lambda z:z["center"])[:3],
-        "atr":atr,"atr_pct":atr/p*100
-    }
+    supports=sorted([z for z in zones if z["center"]<p],key=lambda z:z["center"],reverse=True)[:4]
+    resistances=sorted([z for z in zones if z["center"]>=p],key=lambda z:z["center"])[:4]
+    near=sorted(zones,key=lambda z:abs(z["center"]-p))[0]
+    current=near if near["low"]-atr*.15<=p<=near["high"]+atr*.15 else None
+    return {"supports":supports,"resistances":resistances,"current":current,"atr":atr,"atr_pct":atr/p*100}
 
 def analyze(hist,info,zones):
     x=hist.iloc[-1]; p=float(x.Close); rsi=safe_num(x.RSI,50)
-    ma50s=float(hist.MA50.iloc[-1]/hist.MA50.iloc[-21]-1) if pd.notna(hist.MA50.iloc[-21]) else 0
-    ma200s=float(hist.MA200.iloc[-1]/hist.MA200.iloc[-21]-1) if pd.notna(hist.MA200.iloc[-21]) else 0
-    long_parts=[smooth_score(p/x.MA200-1,.12),smooth_score(x.MA50/x.MA200-1,.08),smooth_score(ma50s,.05),smooth_score(ma200s,.025),smooth_score(pct_return(hist.Close,126)/100,.25)]
-    long_score=float(np.average(long_parts,weights=[25,20,20,15,20]))
-    ma20s=float(hist.MA20.iloc[-1]/hist.MA20.iloc[-11]-1) if pd.notna(hist.MA20.iloc[-11]) else 0
-    short_parts=[smooth_score(p/x.MA20-1,.06),smooth_score(x.MA5/x.MA20-1,.04),smooth_score(ma20s,.045),smooth_score((x.MACD-x.SIGNAL)/p,.012),smooth_score(pct_return(hist.Close,20)/100,.12)]
+    ma50_slope=float(hist.MA50.iloc[-1]/hist.MA50.iloc[-21]-1) if pd.notna(hist.MA50.iloc[-21]) else 0
+    ma200_slope=float(hist.MA200.iloc[-1]/hist.MA200.iloc[-21]-1) if pd.notna(hist.MA200.iloc[-21]) else 0
+    long_parts=[smooth_score(p/x.MA200-1,.12),smooth_score(x.MA50/x.MA200-1,.08),smooth_score(ma50_slope,.05),smooth_score(ma200_slope,.025),smooth_score(pct_return(hist.Close,126)/100,.25),smooth_score(pct_return(hist.Close,252)/100,.40)]
+    long_score=float(np.average(long_parts,weights=[22,18,18,12,15,15]))
+    ma20_slope=float(hist.MA20.iloc[-1]/hist.MA20.iloc[-11]-1) if pd.notna(hist.MA20.iloc[-11]) else 0
+    short_parts=[smooth_score(p/x.MA20-1,.06),smooth_score(x.MA5/x.MA20-1,.04),smooth_score(ma20_slope,.045),smooth_score((x.MACD-x.SIGNAL)/p,.012),smooth_score(pct_return(hist.Close,20)/100,.12)]
     short_score=float(np.average(short_parts,weights=[25,15,20,20,20]))
-    momentum=clamp(100-abs(rsi-58)*2); vol_ratio=safe_num(x.Volume/x.VOL20,1); volume=clamp(50+(vol_ratio-1)*35)
+    momentum=clamp(100-abs(rsi-58)*2)
+    vol_ratio=safe_num(x.Volume/x.VOL20,1); volume=clamp(50+(vol_ratio-1)*35)
     atr_pct=safe_num(x.ATR/p,0.03)*100; volatility=clamp(90-atr_pct*8)
     technical=.35*long_score+.25*short_score+.20*momentum+.10*volume+.10*volatility
     roe=safe_num(info.get("returnOnEquity")); margin=safe_num(info.get("operatingMargins")); debt=safe_num(info.get("debtToEquity")); growth=safe_num(info.get("revenueGrowth")); pe=safe_num(info.get("forwardPE"))
     profitability=np.mean([50 if roe is None else clamp(50+roe*100),50 if margin is None else clamp(50+margin*120)])
-    growth_score=50 if growth is None else clamp(50+growth*150); health=50 if debt is None else clamp(90-debt/2); valuation=50 if pe is None else clamp(100-pe*2) if pe>0 else 35
+    growth_score=50 if growth is None else clamp(50+growth*150)
+    health=50 if debt is None else clamp(90-debt/2)
+    valuation=50 if pe is None else clamp(100-pe*2) if pe>0 else 35
     fundamental=.30*profitability+.25*growth_score+.25*health+.20*valuation
     overall=.45*fundamental+.55*technical
-    ma_gap=(p/x.MA20-1)*100
+    horizon_short=.55*short_score+.25*momentum+.20*volume
+    horizon_mid=.45*short_score+.35*long_score+.20*fundamental
+    horizon_long=.55*fundamental+.45*long_score
+    fields=[roe,margin,debt,growth,pe]; confidence=round(55+45*sum(v is not None for v in fields)/len(fields))
+    ma_gap=(p/x.MA20-1)*100; ma50_gap=(p/x.MA50-1)*100; ma200_gap=(p/x.MA200-1)*100
+    ma_alignment="정배열" if x.MA20>x.MA50>x.MA200 else "역배열" if x.MA20<x.MA50<x.MA200 else "혼조 배열"
+    ret20=pct_return(hist.Close,20); ret126=pct_return(hist.Close,126); ret252=pct_return(hist.Close,252)
+    macd_state="상승 우위" if x.MACD>x.SIGNAL else "하락 우위"
+    positive=[]; caution=[]
+    (positive if long_score>=55 else caution).append(f"장기 추세 {level(long_score)} ({long_score:.0f}점)")
+    (positive if short_score>=55 else caution).append(f"단기 추세 {level(short_score)} ({short_score:.0f}점)")
+    (positive if fundamental>=60 else caution).append(f"펀더멘털 {level(fundamental)} ({fundamental:.0f}점)")
+    if rsi>=70: caution.append(f"RSI {rsi:.1f}: 과열 가능성")
+    elif rsi<=30: caution.append(f"RSI {rsi:.1f}: 과매도 상태에서도 하락 지속 가능")
+    else: positive.append(f"RSI {rsi:.1f}: 중립 범위")
+    if vol_ratio>=1.3: positive.append(f"거래량이 20일 평균의 {vol_ratio:.1f}배")
+    fundamental_basis=[f'ROE {roe*100:.1f}%' if roe is not None else 'ROE 데이터 없음',f'영업이익률 {margin*100:.1f}%' if margin is not None else '영업이익률 데이터 없음',f'매출성장률 {growth*100:.1f}%' if growth is not None else '매출성장률 데이터 없음',f'부채비율 {debt:.1f}%' if debt is not None else '부채비율 데이터 없음',f'Forward P/E {pe:.1f}배' if pe is not None else 'Forward P/E 데이터 없음']
+    long_basis=[f'현재가의 200일선 이격도 {ma200_gap:+.2f}%',f'50일선의 최근 20거래일 기울기 {ma50_slope*100:+.2f}%',f'200일선의 최근 20거래일 기울기 {ma200_slope*100:+.2f}%',f'6개월 수익률 {ret126:+.2f}%',f'12개월 수익률 {ret252:+.2f}%']
+    short_basis=[f'현재가의 20일선 이격도 {ma_gap:+.2f}%',f'20일선의 최근 10거래일 기울기 {ma20_slope*100:+.2f}%',f'최근 20거래일 수익률 {ret20:+.2f}%',f'MACD는 시그널 대비 {macd_state}',f'거래량은 20일 평균의 {vol_ratio:.2f}배']
     support=zones["supports"][0] if zones["supports"] else None; resistance=zones["resistances"][0] if zones["resistances"] else None
     support_dist=abs(support["distance"]) if support else 10; trend_bonus=(long_score+short_score)/2
-    pullback=clamp(78 - abs(ma_gap-1.5)*8 - max(rsi-65,0)*2.5 + (trend_bonus-50)*.45 + (volume-50)*.15 - max(atr_pct-5,0)*4 - min(support_dist,8)*2)
+    pullback=clamp(78-abs(ma_gap-1.5)*8-max(rsi-65,0)*2.5+(trend_bonus-50)*.45+(volume-50)*.15-max(atr_pct-5,0)*4-min(support_dist,8)*2)
     buy_low=support["low"] if support else float(x.MA20)-zones["atr"]*.25; buy_high=support["high"] if support else float(x.MA20)+zones["atr"]*.25
     stop=(support["low"]-zones["atr"]*.7) if support else p-zones["atr"]*2
     target=resistance["center"] if resistance else p+zones["atr"]*3
-    return {"overall":round(overall),"fundamental":round(fundamental),"technical":round(technical),"long":round(long_score),"short":round(short_score),"momentum":round(momentum),"volume":round(volume),"volatility":round(volatility),"rsi":rsi,"ma_gap":ma_gap,"vol_ratio":vol_ratio,"atr_pct":atr_pct,"pullback":round(pullback),"buy_low":buy_low,"buy_high":buy_high,"stop":stop,"target":target,"profitability":round(profitability),"growth":round(growth_score),"health":round(health),"valuation":round(valuation)}
+    return {"overall":round(overall),"fundamental":round(fundamental),"technical":round(technical),"long":round(long_score),"short":round(short_score),"momentum":round(momentum),"volume":round(volume),"volatility":round(volatility),"profitability":round(profitability),"growth":round(growth_score),"health":round(health),"valuation":round(valuation),"rsi":rsi,"confidence":confidence,"ma_gap":ma_gap,"ma50_gap":ma50_gap,"ma200_gap":ma200_gap,"ma_alignment":ma_alignment,"macd_state":macd_state,"vol_ratio":vol_ratio,"ret20":ret20,"ret126":ret126,"ret252":ret252,"positive":positive[:5],"caution":caution[:5],"horizon_short":round(horizon_short),"horizon_mid":round(horizon_mid),"horizon_long":round(horizon_long),"fundamental_basis":fundamental_basis,"long_basis":long_basis,"short_basis":short_basis,"atr_pct":atr_pct,"pullback":round(pullback),"buy_low":buy_low,"buy_high":buy_high,"stop":stop,"target":target}
 
 def briefing(symbol,s,zones,temp_label):
     trend="상승 추세가 우세" if s["technical"]>=65 else "방향성이 혼조" if s["technical"]>=45 else "하락 압력이 우세"
@@ -267,19 +308,59 @@ def resolve_symbol(query):
         if q.lower() in name.lower(): return ticker
     return uq
 
-def mini_chart(name,record,reverse=False):
-    series=record.get("series",pd.Series(dtype=float)); ch=record.get("change"); value=record.get("value")
-    high=record.get("high"); low=record.get("low"); label=record.get("label","1일")
-    fig=go.Figure()
+def mini_chart(name, record):
+    series = record.get("series", pd.Series(dtype=float)).dropna()
+    fig = go.Figure()
     if not series.empty:
-        x = series.index if hasattr(series,"index") else list(range(len(series)))
-        fig.add_trace(go.Scatter(x=x,y=series,mode="lines",line=dict(width=2.35),fill="tozeroy",fillcolor="rgba(99,102,241,.08)",hovertemplate="%{x}<br>%{y:,.2f}<extra></extra>"))
-    subtitle = "—" if ch is None else f"{ch:+.2f}%"
-    range_text = "" if high is None or low is None else f"고 {high:,.2f} · 저 {low:,.2f}"
-    fig.update_layout(height=172,margin=dict(l=8,r=8,t=52,b=12),template="plotly_dark",showlegend=False,
-        title=dict(text=f"<b>{name}</b><br><span style='font-size:12px'>{fmt(value)} · {subtitle}</span><br><span style='font-size:10px;color:#94a3b8'>{label} · {range_text}</span>",x=.03,y=.96),
-        xaxis=dict(visible=False,fixedrange=True),yaxis=dict(visible=False,fixedrange=True),paper_bgcolor="#111827",plot_bgcolor="#111827",hovermode="x unified")
+        base = float(series.iloc[0]) if float(series.iloc[0]) != 0 else 1.0
+        normalized = (series / base - 1) * 100
+        x = series.index
+        fig.add_trace(go.Scatter(
+            x=x, y=normalized, mode="lines",
+            line=dict(width=2.6),
+            hovertemplate="%{x}<br>%{y:+.2f}%<extra></extra>"
+        ))
+        ymin, ymax = float(normalized.min()), float(normalized.max())
+        pad = max((ymax - ymin) * 0.22, 0.12)
+        yrange = [ymin - pad, ymax + pad]
+    else:
+        yrange = [-1, 1]
+    fig.update_layout(
+        height=92, margin=dict(l=2, r=2, t=4, b=2), template="plotly_dark",
+        showlegend=False, xaxis=dict(visible=False, fixedrange=True),
+        yaxis=dict(visible=False, fixedrange=True, range=yrange),
+        paper_bgcolor="#111827", plot_bgcolor="#111827", hovermode="x"
+    )
     return fig
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def search_symbols(query, max_results=8):
+    q = query.strip()
+    if not q:
+        return []
+    results = []
+    try:
+        search = yf.Search(q, max_results=max_results, news_count=0)
+        quotes = getattr(search, "quotes", []) or []
+        for item in quotes:
+            symbol = item.get("symbol")
+            if not symbol:
+                continue
+            quote_type = item.get("quoteType") or item.get("typeDisp") or ""
+            if str(quote_type).upper() not in {"EQUITY", "ETF", "MUTUALFUND", "INDEX", "CRYPTOCURRENCY"}:
+                continue
+            name = item.get("shortname") or item.get("longname") or item.get("name") or symbol
+            exchange = item.get("exchange") or item.get("exchDisp") or ""
+            results.append({"symbol": symbol, "name": name, "exchange": exchange, "type": quote_type})
+    except Exception:
+        pass
+    # Local fallback and exact ticker validation
+    ql = q.lower()
+    for ticker, name in STOCK_UNIVERSE.items():
+        if ql in ticker.lower() or ql in name.lower():
+            if not any(r["symbol"] == ticker for r in results):
+                results.append({"symbol": ticker, "name": name, "exchange": "", "type": "EQUITY/ETF"})
+    return results[:max_results]
 
 def market_panel(title,data,names,kind_map=None,extra_rows=None):
     rows=[]
@@ -304,9 +385,20 @@ a,b=st.columns([1,3])
 with a:
     st.markdown(f'<div class="market-status"><div class="muted">Market Temperature</div><div class="status-score">{market_score}/100</div><div class="status-label">{temp} · {market_label}</div><div class="muted" style="margin-top:.55rem">긍정: {" · ".join(market_pos) or "뚜렷한 신호 없음"}<br>주의: {" · ".join(market_risk) or "뚜렷한 신호 없음"}</div></div>',unsafe_allow_html=True)
 with b:
-    cols=st.columns(4)
+    cols=st.columns(4, gap="small")
     for c,name in zip(cols,MARKET_INDEX):
-        with c: st.plotly_chart(mini_chart(name,idx[name]),use_container_width=True,config={"displayModeBar":False})
+        r = idx[name]
+        ch = r.get("change")
+        ch_text = "N/A" if ch is None else f"{ch:+.2f}%"
+        ch_css = "up" if (ch or 0) > 0 else "down" if (ch or 0) < 0 else "neutral"
+        range_text = "" if r.get("high") is None or r.get("low") is None else f"고 {r['high']:,.2f} · 저 {r['low']:,.2f}"
+        with c:
+            with st.container(border=True):
+                st.markdown(
+                    f'<div class="index-head"><div><div class="index-name">{name}</div><div class="index-price">{fmt(r.get("value"))}</div></div><div class="index-change {ch_css}">{ch_text}</div></div><div class="index-meta">{r.get("label", "1일")} · {range_text}</div>',
+                    unsafe_allow_html=True,
+                )
+                st.plotly_chart(mini_chart(name, r), use_container_width=True, config={"displayModeBar":False}, key=f"index_{name}")
 
 spread=None
 if tsy.get("미국채 10년",{}).get("value") is not None and tsy.get("미국채 2년",{}).get("value") is not None:
@@ -330,21 +422,42 @@ st.caption("지수 차트는 미국 장중에는 5분 간격 1일 흐름을 우�
 
 st.divider()
 st.markdown('<div class="section-title">종목 검색</div>',unsafe_allow_html=True)
-options=[f"{t} · {n}" for t,n in STOCK_UNIVERSE.items()]
-sc1,sc2=st.columns([2,3])
-with sc1:
-    preset=st.selectbox("빠른 자동완성",options,index=options.index("AAPL · Apple"),help="티커 또는 회사명을 입력해 필터링할 수 있습니다.")
-with sc2:
-    query=st.text_input("직접 검색",value=st.session_state.get("query",""),placeholder="예: PLTR, Palantir, NVIDIA, 삼성전자")
-selected=resolve_symbol(query) if query.strip() else preset.split(" · ")[0]
-if st.button("분석하기",use_container_width=True): st.session_state.query=query or selected
-symbol=resolve_symbol(st.session_state.get("query",selected))
+qcol, bcol = st.columns([5, 1])
+with qcol:
+    search_query = st.text_input(
+        "티커 또는 종목명",
+        value=st.session_state.get("search_text", ""),
+        placeholder="예: PLTR, Palantir, Adobe, NVIDIA, 삼성전자",
+        label_visibility="collapsed",
+    )
+with bcol:
+    do_search = st.button("검색", use_container_width=True)
+
+if do_search or (search_query.strip() and search_query != st.session_state.get("last_search_text")):
+    st.session_state.search_results = search_symbols(search_query)
+    st.session_state.last_search_text = search_query
+    st.session_state.search_text = search_query
+
+results = st.session_state.get("search_results", [])
+selected_symbol = st.session_state.get("selected_symbol", "AAPL")
+if results:
+    labels = [f"{r['name']} · {r['symbol']}" + (f" · {r['exchange']}" if r['exchange'] else "") for r in results]
+    chosen = st.selectbox("검색 결과", labels, index=0)
+    selected_symbol = results[labels.index(chosen)]["symbol"]
+    if st.button("선택한 종목 분석", type="primary", use_container_width=True):
+        st.session_state.selected_symbol = selected_symbol
+        st.rerun()
+elif search_query.strip() and do_search:
+    st.warning("검색 결과를 찾지 못했습니다. 정확한 티커를 입력해 다시 시도해 주세요.")
+
+st.caption("회사명과 티커를 모두 검색할 수 있습니다. 검색 결과를 선택한 뒤 ‘선택한 종목 분석’을 누르세요.")
+symbol = st.session_state.get("selected_symbol", selected_symbol)
 
 try:
     with st.spinner("종목을 분석하고 있습니다…"):
-        hist,info,news=stock_data(symbol); zones=support_resistance(hist); s=analyze(hist,info,zones)
+        hist,info,news=stock_data(symbol); zones=support_resistance(hist); s=analyze(hist,info,zones); relative,benchmark=relative_strength(symbol)
     p=float(hist.Close.iloc[-1]); prev=float(hist.Close.iloc[-2]); change=(p/prev-1)*100
-    signal="STRONG BUY" if s["overall"]>=82 else "BUY" if s["overall"]>=67 else "HOLD" if s["overall"]>=48 else "SELL"
+    signal="적극 매수" if s["overall"]>=80 else "매수 우위" if s["overall"]>=65 else "중립" if s["overall"]>=45 else "주의"
     title=info.get("shortName") or STOCK_UNIVERSE.get(symbol) or symbol
     l,r=st.columns([3,2])
     with l:
@@ -358,43 +471,125 @@ try:
     st.markdown("#### AI 브리핑")
     st.markdown('<div class="briefing">'+'<br>'.join(f'• {x}' for x in briefs)+'</div>',unsafe_allow_html=True)
 
-    tabs=st.tabs(["종합 분석","AI 눌림목","지지·저항 차트","뉴스 요약","재무·밸류","세부 차트"])
+    tabs=st.tabs(["종합 분석","장·단기 추세","AI 눌림목","지지·저항","통합 차트","재무·밸류","뉴스 요약","매크로 영향"])
     with tabs[0]:
-        cols=st.columns(5)
-        for c,(name,val) in zip(cols,[("종합",s["overall"]),("펀더멘털",s["fundamental"]),("테크니컬",s["technical"]),("장기 추세",s["long"]),("단기 추세",s["short"])]): c.metric(name,f"{val}/100",level(val))
-        c1,c2,c3=st.columns(3); c1.metric("RSI (14)",f"{s['rsi']:.1f}"); c2.metric("20일선 이격도",f"{s['ma_gap']:+.2f}%"); c3.metric("ATR 변동성",f"{s['atr_pct']:.2f}%")
-        st.info("종합점수는 공개 데이터 기반 참고지표입니다. 실제 매수·매도 판단에는 실적 일정, 공시, 세금과 개인 위험한도를 함께 고려해야 합니다.")
+        cs=st.columns(4); cs[0].metric("종합점수",f'{s["overall"]}/100',level(s["overall"])); cs[1].metric("펀더멘털",f'{s["fundamental"]}/100',level(s["fundamental"])); cs[2].metric("테크니컬",f'{s["technical"]}/100',level(s["technical"])); cs[3].metric("RSI (14)",f'{s["rsi"]:.1f}')
+        st.markdown(f'<div class="explain"><b>종합점수 해석</b><br>펀더멘털 45%와 테크니컬 55%를 결합했습니다. 현재 평가는 <b>{signal}</b>입니다.<br><br><b>펀더멘털</b><br>수익성·성장성·재무건전성·밸류에이션을 평가한 기업 기초체력 점수입니다.<br><br><b>테크니컬</b><br>장·단기 추세, 모멘텀, 거래량과 변동성 안정성을 평가합니다.<br><br><b>RSI 해석</b><br>'+ ("70 이상으로 단기 과열 가능성이 있습니다. 강한 상승장에서는 높은 RSI가 지속될 수 있습니다." if s["rsi"]>=70 else "30 이하로 과매도 가능성이 있습니다. 반등을 보장하는 신호는 아닙니다." if s["rsi"]<=30 else "30~70 사이의 중립 범위입니다.")+'</div>',unsafe_allow_html=True)
+        with st.expander("점수 산출 근거 자세히 보기",expanded=True):
+            st.markdown(f"""**종합점수 {s['overall']}점이 나온 이유**
+
+펀더멘털 {s['fundamental']}점 × 45% + 테크니컬 {s['technical']}점 × 55%로 계산한 결과입니다. 기업 기초체력과 현재 가격흐름을 함께 보되, 진입 시점에 가까운 테크니컬을 조금 더 반영합니다.
+
+**펀더멘털 {s['fundamental']}점 · {level(s['fundamental'])}**
+
+수익성 30%, 성장성 25%, 재무건전성 25%, 밸류에이션 20%를 반영합니다. 현재 세부점수는 수익성 {s['profitability']}, 성장성 {s['growth']}, 재무건전성 {s['health']}, 밸류에이션 {s['valuation']}입니다.""")
+            for item in s["fundamental_basis"]: st.write(f"• {item}")
+            st.markdown(f"""**테크니컬 {s['technical']}점 · {level(s['technical'])}**
+
+장기 추세 35%, 단기 추세 25%, 모멘텀 20%, 거래량 10%, 변동성 안정성 10%를 반영했습니다. 현재 세부점수는 장기 {s['long']}, 단기 {s['short']}, 모멘텀 {s['momentum']}, 거래량 {s['volume']}, 변동성 {s['volatility']}입니다.
+
+**RSI {s['rsi']:.1f}**
+
+RSI는 기업의 우열점수가 아니라 최근 상승·하락 에너지의 균형을 나타냅니다.""")
+        pc,nc=st.columns(2)
+        with pc:
+            st.markdown("#### 긍정 요인")
+            for item in s["positive"]: st.success(item)
+        with nc:
+            st.markdown("#### 주의 요인")
+            if s["caution"]:
+                for item in s["caution"]: st.warning(item)
+            else: st.info("현재 계산상 뚜렷한 주의 요인이 없습니다.")
+        st.markdown("#### 투자기간별 참고")
+        hc=st.columns(3); hc[0].metric("단기 관점",f'{s["horizon_short"]}/100',level(s["horizon_short"])); hc[1].metric("중기 관점",f'{s["horizon_mid"]}/100',level(s["horizon_mid"])); hc[2].metric("장기 관점",f'{s["horizon_long"]}/100',level(s["horizon_long"]))
+        if relative is not None: st.metric("최근 3개월 시장 대비 상대강도",f"{relative:+.2f}%",f"기준: {benchmark}")
+        else: st.caption("시장 대비 상대강도 데이터를 불러오지 못했습니다.")
+        st.caption("모든 점수는 공개 데이터 기반 참고지표이며 투자 권유가 아닙니다.")
+
     with tabs[1]:
+        c1,c2=st.columns(2)
+        with c1:
+            st.metric("장기 추세",f'{s["long"]}/100',level(s["long"])); st.write("50·200일선의 이격과 기울기, 6개월·12개월 수익률을 연속형으로 반영합니다.")
+            st.info("점수가 50에 가까우면 방향이 불분명하며, 65 이상은 상승 우위, 35 이하는 하락 우위로 해석합니다.")
+            with st.expander("장기점수 산출 근거",expanded=True):
+                st.write("일반 해석: 200일선을 중심으로 수개월 이상 유지되는 방향과 장기 수익률을 평가합니다.")
+                for item in s["long_basis"]: st.write(f"• {item}")
+        with c2:
+            st.metric("단기 추세",f'{s["short"]}/100',level(s["short"])); st.write("이동평균선 이격도·기울기, MACD와 20일 수익률을 연속형으로 반영합니다.")
+            st.info(f'현재가는 20일선 대비 {s["ma_gap"]:+.2f}%입니다. 단기 추세는 장기 추세와 반대일 수 있습니다.')
+            with st.expander("단기점수 산출 근거",expanded=True):
+                st.write("일반 해석: 최근 수일~한 달의 가격 위치, 이동평균선 기울기, MACD와 거래량을 평가합니다.")
+                for item in s["short_basis"]: st.write(f"• {item}")
+        st.markdown("#### 테크니컬 세부점수"); cs=st.columns(5)
+        for c,(k,n) in zip(cs,[("long","장기 추세"),("short","단기 추세"),("momentum","모멘텀"),("volume","거래량"),("volatility","변동성 안정성")]): c.metric(n,f'{s[k]}/100')
+
+    with tabs[2]:
         a,b=st.columns([1,2])
         with a:
             st.markdown(f'<div class="pullback"><div class="muted">AI 눌림목 점수</div><div class="gauge-score">{s["pullback"]}/100</div><div class="gauge-track"><div class="gauge-fill" style="width:{s["pullback"]}%"></div></div><b>{"양호한 눌림목" if s["pullback"]>=70 else "관찰 구간" if s["pullback"]>=50 else "추격·추세훼손 주의"}</b></div>',unsafe_allow_html=True)
         with b:
             m1,m2,m3,m4=st.columns(4); m1.metric("현재가",fmt(p,"money")); m2.metric("관심구간 하단",fmt(s["buy_low"],"money")); m3.metric("관심구간 상단",fmt(s["buy_high"],"money")); m4.metric("무효화 참고선",fmt(s["stop"],"money"))
             st.markdown(f'<div class="explain">RSI {s["rsi"]:.1f}, 20일선 이격도 {s["ma_gap"]:+.2f}%, 거래량비 {s["vol_ratio"]:.2f}배, ATR {s["atr_pct"]:.2f}%를 함께 반영했습니다. 목표 참고선은 다음 저항대 기준 {fmt(s["target"],"money")}입니다.</div>',unsafe_allow_html=True)
-    with tabs[2]:
-        view=hist.tail(180)
-        fig=go.Figure()
-        fig.add_trace(go.Candlestick(x=view.index,open=view.Open,high=view.High,low=view.Low,close=view.Close,name="Price"))
-        fig.add_trace(go.Scatter(x=view.index,y=view.MA20,name="MA20",line=dict(width=1.6)))
-        fig.add_trace(go.Scatter(x=view.index,y=view.MA50,name="MA50",line=dict(width=1.4)))
-        fig.add_trace(go.Scatter(x=view.index,y=view.MA200,name="MA200",line=dict(width=1.2)))
-        for i,z in enumerate(zones["supports"][:2]):
-            fig.add_hrect(y0=z["low"],y1=z["high"],opacity=.16,line_width=0,annotation_text=f"지지 {i+1}",annotation_position="bottom right")
-        for i,z in enumerate(zones["resistances"][:2]):
-            fig.add_hrect(y0=z["low"],y1=z["high"],opacity=.13,line_width=0,annotation_text=f"저항 {i+1}",annotation_position="top right")
-        fig.add_hline(y=p,line_dash="dot",annotation_text="현재가",annotation_position="top left")
-        fig.add_hrect(y0=s["buy_low"],y1=s["buy_high"],opacity=.10,line_width=0,annotation_text="AI 관심 매수구간",annotation_position="bottom left")
-        fig.add_hline(y=s["stop"],line_dash="dash",annotation_text="무효화 참고선",annotation_position="bottom left")
-        fig.update_layout(height=620,template="plotly_dark",margin=dict(l=10,r=10,t=25,b=10),xaxis_rangeslider_visible=False,legend_orientation="h")
-        st.plotly_chart(fig,use_container_width=True,config={"displayModeBar":False})
-        s1,s2=st.columns(2)
-        with s1:
-            st.markdown("##### 주요 지지")
-            for z in zones["supports"]: st.write(f"• ${z['low']:,.2f}~${z['high']:,.2f} · 강도 {z['score']} · {', '.join(z['reasons'])}")
-        with s2:
-            st.markdown("##### 주요 저항")
-            for z in zones["resistances"]: st.write(f"• ${z['low']:,.2f}~${z['high']:,.2f} · 강도 {z['score']} · {', '.join(z['reasons'])}")
+
     with tabs[3]:
+        st.markdown("#### 현재 테스트 구간")
+        current=zones["current"]
+        if current: st.warning(f'{fmt(current["low"],"money")} ~ {fmt(current["high"],"money")} · 강도 {strength_label(current["score"])} ({current["score"]}점) · '+" · ".join(current["reasons"]))
+        else: st.info("현재가는 계산된 주요 지지·저항 구간 사이에 있습니다.")
+        left_z,right_z=st.columns(2)
+        def show_zone(container,title,data):
+            with container:
+                st.markdown(f"#### {title}")
+                if not data: st.caption("표시할 구간이 없습니다.")
+                for i,z in enumerate(data,1):
+                    st.markdown(f'**{i}차 {title}** · {fmt(z["low"],"money")} ~ {fmt(z["high"],"money")}  \n현재가 대비 {z["distance"]:+.2f}% · 강도 {strength_label(z["score"])} ({z["score"]}점)  \n근거: {" · ".join(z["reasons"])}')
+        show_zone(left_z,"지지",zones["supports"]); show_zone(right_z,"저항",zones["resistances"])
+        support=zones["supports"][0] if zones["supports"] else None; resistance=zones["resistances"][0] if zones["resistances"] else None
+        st.markdown("#### 대응 시나리오")
+        if resistance: st.success(f'상방 돌파 확인: {fmt(resistance["high"],"money")} 위 일봉 종가 안착과 거래량 증가 여부를 함께 확인합니다.')
+        if support:
+            st.info(f'지지 확인: {fmt(support["low"],"money")} ~ {fmt(support["high"],"money")}에서 종가 회복과 반전 여부를 확인합니다.')
+            st.error(f'지지 무효화 참고: {fmt(support["low"],"money")} 아래 일봉 마감 시 다음 지지구간을 확인합니다.')
+        st.caption(f'ATR(14): {fmt(zones["atr"],"money")} · 현재가 대비 {zones["atr_pct"]:.2f}%. 구간은 ATR과 최근 가격 구조에 따라 달라집니다.')
+
+    with tabs[4]:
+        v=hist.tail(252); fig=make_subplots(rows=3,cols=1,shared_xaxes=True,row_heights=[.62,.18,.20],vertical_spacing=.035)
+        fig.add_trace(go.Candlestick(x=v.index,open=v.Open,high=v.High,low=v.Low,close=v.Close,name="가격"),row=1,col=1)
+        for k in ("MA20","MA50","MA200"): fig.add_trace(go.Scatter(x=v.index,y=v[k],name=k,line=dict(width=1.3)),row=1,col=1)
+        fig.add_trace(go.Bar(x=v.index,y=v.Volume,name="거래량"),row=2,col=1); fig.add_trace(go.Scatter(x=v.index,y=v.RSI,name="RSI"),row=3,col=1)
+        for z in zones["supports"][:3]: fig.add_hrect(y0=z["low"],y1=z["high"],opacity=.12,line_width=0,row=1,col=1)
+        for z in zones["resistances"][:3]: fig.add_hrect(y0=z["low"],y1=z["high"],opacity=.10,line_width=0,row=1,col=1)
+        fig.add_hrect(y0=s["buy_low"],y1=s["buy_high"],opacity=.08,line_width=0,row=1,col=1,annotation_text="AI 관심구간",annotation_position="bottom left")
+        fig.add_hline(y=s["stop"],line_dash="dash",row=1,col=1,annotation_text="무효화 참고선",annotation_position="bottom left")
+        fig.add_hline(y=70,line_dash="dot",row=3,col=1); fig.add_hline(y=30,line_dash="dot",row=3,col=1)
+        fig.update_layout(height=720,margin=dict(l=8,r=8,t=25,b=8),xaxis_rangeslider_visible=False,legend_orientation="h",template="plotly_dark")
+        st.plotly_chart(fig,use_container_width=True,config={"displayModeBar":False,"responsive":True})
+        st.markdown("#### 차트 자동 해석")
+        chart_lines=[f'이동평균선 배열은 **{s["ma_alignment"]}**입니다.',f'현재가는 20일선 대비 **{s["ma_gap"]:+.2f}%**, 50일선 대비 **{s["ma50_gap"]:+.2f}%**, 200일선 대비 **{s["ma200_gap"]:+.2f}%** 위치입니다.',f'MACD는 시그널 대비 **{s["macd_state"]}**이며, 거래량은 20일 평균의 **{s["vol_ratio"]:.2f}배**입니다.',f'최근 20거래일 수익률은 **{s["ret20"]:+.2f}%**, 약 6개월은 **{s["ret126"]:+.2f}%**, 약 12개월은 **{s["ret252"]:+.2f}%**입니다.']
+        if zones["resistances"]: rz=zones["resistances"][0]; chart_lines.append(f'가장 가까운 저항은 **{fmt(rz["low"],"money")}~{fmt(rz["high"],"money")}**로 계산됩니다.')
+        if zones["supports"]: sz=zones["supports"][0]; chart_lines.append(f'가장 가까운 지지는 **{fmt(sz["low"],"money")}~{fmt(sz["high"],"money")}**로 계산됩니다.')
+        for line in chart_lines: st.write(f"• {line}")
+        if s["long"]>=60 and s["short"]<45: st.warning("장기 상승구조 안에서 단기 조정이 진행되는 조합입니다. 단기 지지 확인이 중요합니다.")
+        elif s["long"]<45 and s["short"]>=60: st.warning("장기 약세 구조에서 단기 반등이 나타난 조합입니다. 장기 이동평균선 돌파 여부를 확인해야 합니다.")
+        elif s["long"]>=60 and s["short"]>=60: st.success("장기와 단기 추세가 모두 상승 우위로 정렬된 상태입니다. 다만 RSI와 가까운 저항구간을 함께 확인하세요.")
+        elif s["long"]<45 and s["short"]<45: st.error("장기와 단기 추세가 모두 약세 우위입니다. 반등 기대보다 추세 회복 확인이 우선입니다.")
+        else: st.info("장기와 단기 신호가 혼재하거나 중립에 가깝습니다. 지지·저항 돌파 방향을 추가로 확인하세요.")
+
+    with tabs[5]:
+        st.markdown("#### 펀더멘털 세부점수"); cs=st.columns(4)
+        for c,(k,n) in zip(cs,[("profitability","수익성"),("growth","성장성"),("health","재무건전성"),("valuation","밸류에이션")]): c.metric(n,f'{s[k]}/100',level(s[k]))
+        items=[("시가총액",info.get("marketCap"),"large"),("Forward P/E",info.get("forwardPE"),"number"),("P/S",info.get("priceToSalesTrailing12Months"),"number"),("영업이익률",info.get("operatingMargins"),"pct"),("ROE",info.get("returnOnEquity"),"pct"),("부채비율",info.get("debtToEquity"),"number"),("매출성장률",info.get("revenueGrowth"),"pct"),("목표주가",info.get("targetMeanPrice"),"money")]
+        for i in range(0,8,4):
+            cs=st.columns(4)
+            for c,(n,v,k) in zip(cs,items[i:i+4]):
+                if k=="large": text="—" if safe_num(v) is None else f"${float(v)/1e9:,.2f}B"
+                elif k=="pct": text="—" if safe_num(v) is None else f"{float(v)*100:.2f}%"
+                else: text=fmt(safe_num(v),k)
+                c.metric(n,text)
+        st.metric("펀더멘털 데이터 신뢰도",f'{s["confidence"]}%')
+        st.caption("신뢰도는 핵심 재무항목의 데이터 완성도를 뜻합니다. 자료가 없는 항목은 중립값 50점으로 처리됩니다.")
+
+    with tabs[6]:
         summaries=news_summary(news)
         if summaries:
             st.markdown("#### 오늘의 핵심 뉴스 3선")
@@ -402,25 +597,15 @@ try:
                 if n["url"]: st.markdown(f"**{i}. [{n['title']}]({n['url']})**  \n{n['provider']}")
                 else: st.markdown(f"**{i}. {n['title']}**  \n{n['provider']}")
         else: st.info("뉴스 데이터를 불러오지 못했습니다.")
-    with tabs[4]:
-        vals=[("시가총액",info.get("marketCap")),("Forward P/E",info.get("forwardPE")),("P/S",info.get("priceToSalesTrailing12Months")),("ROE",info.get("returnOnEquity")),("영업이익률",info.get("operatingMargins")),("배당수익률",info.get("dividendYield"))]
-        cols=st.columns(3)
-        for i,(name,v) in enumerate(vals):
-            if name in ("ROE","영업이익률","배당수익률"): text="—" if safe_num(v) is None else f"{float(v)*100:.2f}%"
-            elif name=="시가총액": text="—" if safe_num(v) is None else f"${float(v)/1e9:,.2f}B"
-            else: text="—" if safe_num(v) is None else f"{float(v):,.2f}"
-            cols[i%3].metric(name,text)
-        st.write(f"수익성 {s['profitability']}/100 · 성장성 {s['growth']}/100 · 재무건전성 {s['health']}/100 · 밸류에이션 {s['valuation']}/100")
-    with tabs[5]:
-        view=hist.tail(220)
-        fig=make_subplots(rows=3,cols=1,shared_xaxes=True,row_heights=[.62,.19,.19],vertical_spacing=.04)
-        fig.add_trace(go.Candlestick(x=view.index,open=view.Open,high=view.High,low=view.Low,close=view.Close,name="Price"),row=1,col=1)
-        for key in ("MA20","MA50","MA200"): fig.add_trace(go.Scatter(x=view.index,y=view[key],name=key,line=dict(width=1.4)),row=1,col=1)
-        fig.add_trace(go.Bar(x=view.index,y=view.Volume,name="Volume"),row=2,col=1)
-        fig.add_trace(go.Scatter(x=view.index,y=view.RSI,name="RSI"),row=3,col=1)
-        fig.add_hline(y=70,row=3,col=1,line_dash="dot"); fig.add_hline(y=30,row=3,col=1,line_dash="dot")
-        fig.update_layout(height=760,template="plotly_dark",margin=dict(l=10,r=10,t=20,b=10),xaxis_rangeslider_visible=False,legend_orientation="h")
-        st.plotly_chart(fig,use_container_width=True,config={"displayModeBar":False})
+
+    with tabs[7]:
+        sector=info.get("sector") or "업종 정보 없음"; st.metric("현재 매크로 환경",f"{market_score}/100",level(market_score)); st.write(f"분석 종목 업종: **{sector}**")
+        if sector in ("Technology","Communication Services","Consumer Cyclical"): text="성장주 성격이 강한 업종은 미국 장기금리와 달러 강세에 상대적으로 민감할 수 있습니다. VIX와 Nasdaq 흐름도 함께 확인하세요."
+        elif sector=="Financial Services": text="금융주는 기준금리뿐 아니라 장단기 금리차, 신용위험과 경기 흐름을 함께 확인해야 합니다."
+        elif sector in ("Energy","Basic Materials"): text="원유·구리 등 원자재 가격과 달러지수, 글로벌 경기 흐름의 영향을 크게 받을 수 있습니다."
+        else: text="현재 매크로 점수는 시장 전반의 위험선호 환경을 나타냅니다. 종목 고유의 경쟁력과 별도로 참고하세요."
+        st.info(text); st.warning("매크로 점수는 종합점수에 직접 합산하지 않습니다. 개별 종목 판단을 보완하는 참고자료입니다.")
+
 except Exception as e:
     st.error(str(e))
     st.info("Yahoo Finance 데이터가 일시적으로 제한되었을 수 있습니다. 잠시 후 다시 시도하거나 정확한 티커를 입력해 주세요.")
