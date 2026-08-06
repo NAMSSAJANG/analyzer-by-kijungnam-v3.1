@@ -9,7 +9,7 @@ import streamlit as st
 import yfinance as yf
 
 APP_NAME = "분석기 by kijungnam"
-VERSION = "V3.1"
+VERSION = "V3.1.1"
 st.set_page_config(page_title=f"{APP_NAME} {VERSION}", page_icon="📈", layout="wide", initial_sidebar_state="collapsed")
 
 st.markdown("""
@@ -20,12 +20,15 @@ st.markdown("""
 .hero h1{font-size:clamp(1.6rem,4.5vw,2.5rem);margin:0;color:#f8fafc}.hero p{color:#94a3b8;margin:.35rem 0 0}
 .pill{display:inline-block;padding:.22rem .58rem;border-radius:99px;background:#123d32;color:#5ee6b1;font-size:.76rem;margin-bottom:.55rem}
 .section-title{font-size:1.08rem;font-weight:760;color:#e2e8f0;margin:.55rem 0 .42rem}
-.market-status{padding:1rem 1.1rem;border:1px solid #26354b;border-radius:16px;background:#0f172a;margin-bottom:.7rem}
+.market-status{padding:1rem 1.1rem;border:1px solid #26354b;border-radius:16px;background:#0f172a;margin-bottom:.7rem;min-height:190px}
 .status-score{font-size:2rem;font-weight:850}.status-label{font-size:1.05rem;font-weight:750}.muted{color:#94a3b8;font-size:.79rem}
 .card{min-width:0;padding:.75rem;border:1px solid #26354b;border-radius:14px;background:#111827}
-.card .name{color:#94a3b8;font-size:.78rem}.card .value{font-size:1.18rem;font-weight:780;margin:.18rem 0}.up{color:#34d399}.down{color:#fb7185}.neutral{color:#fbbf24}
-.market-table{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:.55rem;margin:.45rem 0 .8rem}
-.market-table.five{grid-template-columns:repeat(5,minmax(0,1fr))}
+.card .name{color:#94a3b8;font-size:.78rem}.card .value{font-size:1.18rem;font-weight:780;margin:.18rem 0;white-space:nowrap;font-variant-numeric:tabular-nums}.up{color:#34d399}.down{color:#fb7185}.neutral{color:#fbbf24}
+.market-panel{border:1px solid #26354b;border-radius:16px;background:#0f172a;padding:.75rem .85rem;min-height:250px}
+.market-panel-title{font-size:1rem;font-weight:780;color:#f8fafc;margin-bottom:.35rem}
+.market-row{display:grid;grid-template-columns:minmax(84px,1.2fr) minmax(82px,.9fr) minmax(70px,.75fr);gap:.45rem;align-items:center;padding:.5rem .1rem;border-bottom:1px solid rgba(148,163,184,.12)}
+.market-row:last-child{border-bottom:none}.market-row .asset{color:#cbd5e1;font-size:.8rem;line-height:1.2}.market-row .price{font-size:.93rem;font-weight:760;color:#f8fafc;text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}.market-row .change{text-align:right;font-size:.78rem;white-space:nowrap;font-variant-numeric:tabular-nums}
+.market-note{font-size:.7rem;color:#64748b;margin-top:.35rem}.market-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:.75rem;margin-top:.55rem}
 .gauge-wrap{padding:.9rem 1rem;border:1px solid #26354b;border-radius:16px;background:#0f172a}
 .gauge-head{display:flex;justify-content:space-between;align-items:end}.gauge-score{font-size:2.2rem;font-weight:850}.gauge-label{font-size:1.05rem;font-weight:760}
 .gauge-track{height:14px;background:#26354b;border-radius:99px;overflow:hidden;margin:.65rem 0 .3rem}.gauge-fill{height:100%;border-radius:99px;background:linear-gradient(90deg,#fb7185,#fbbf24,#34d399)}
@@ -33,8 +36,9 @@ st.markdown("""
 .briefing{padding:1rem 1.05rem;border:1px solid #2d405d;border-radius:14px;background:linear-gradient(135deg,#101a2b,#0e1726);line-height:1.65}
 .pullback{padding:.9rem 1rem;border:1px solid #2c3d56;border-radius:14px;background:#111827}
 div[data-testid="stTabs"] button{min-height:46px;white-space:nowrap}
+@media(max-width:1100px){.market-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:760px){
-.block-container{padding: .85rem .5rem 4rem}.hero{padding:1rem}.market-table,.market-table.five{grid-template-columns:repeat(2,minmax(0,1fr));gap:.36rem}.card{padding:.55rem}.card .value{font-size:.92rem}.card .name{font-size:.67rem}.status-score{font-size:1.55rem}.gauge-score{font-size:1.8rem}.stButton button{min-height:46px}
+.block-container{padding:.85rem .5rem 4rem}.hero{padding:1rem}.market-grid{grid-template-columns:1fr;gap:.5rem}.market-panel{min-height:auto}.market-row{grid-template-columns:minmax(88px,1.25fr) minmax(80px,.85fr) minmax(64px,.7fr)}.card{padding:.55rem}.card .value{font-size:.92rem}.card .name{font-size:.67rem}.status-score{font-size:1.55rem}.gauge-score{font-size:1.8rem}.stButton button{min-height:46px}
 }
 </style>
 """, unsafe_allow_html=True)
@@ -73,6 +77,48 @@ def market_history(mapping, period="3mo"):
                 out[name] = {"value": None, "change": None, "series": pd.Series(dtype=float)}
         except Exception:
             out[name] = {"value": None, "change": None, "series": pd.Series(dtype=float)}
+    return out
+
+@st.cache_data(ttl=180, show_spinner=False)
+def market_intraday(mapping):
+    out = {}
+    for name, symbol in mapping.items():
+        series = pd.Series(dtype=float)
+        value = change = day_high = day_low = None
+        label = "1일 · 5분"
+        try:
+            h = yf.Ticker(symbol).history(period="1d", interval="5m", auto_adjust=True, prepost=False)
+            c = h.get("Close", pd.Series(dtype=float)).dropna()
+            if len(c) >= 2:
+                series = c
+                value = float(c.iloc[-1])
+                prev_close = None
+                try:
+                    d = yf.Ticker(symbol).history(period="5d", interval="1d", auto_adjust=True)
+                    dc = d.get("Close", pd.Series(dtype=float)).dropna()
+                    if len(dc) >= 2:
+                        prev_close = float(dc.iloc[-2])
+                except Exception:
+                    pass
+                base = prev_close if prev_close not in (None, 0) else float(c.iloc[0])
+                change = (value / base - 1) * 100
+                day_high = float(h["High"].dropna().max()) if "High" in h else float(c.max())
+                day_low = float(h["Low"].dropna().min()) if "Low" in h else float(c.min())
+            else:
+                raise ValueError("intraday unavailable")
+        except Exception:
+            label = "최근 5일 · 일봉"
+            try:
+                h = yf.Ticker(symbol).history(period="5d", interval="1d", auto_adjust=True)
+                c = h.get("Close", pd.Series(dtype=float)).dropna()
+                if len(c) >= 2:
+                    series = c
+                    value = float(c.iloc[-1]); prev = float(c.iloc[-2]); change = (value / prev - 1) * 100
+                    day_high = float(h["High"].dropna().iloc[-1]) if "High" in h else value
+                    day_low = float(h["Low"].dropna().iloc[-1]) if "Low" in h else value
+            except Exception:
+                pass
+        out[name] = {"value": value, "change": change, "series": series.tail(78), "high": day_high, "low": day_low, "label": label}
     return out
 
 @st.cache_data(ttl=600, show_spinner=False)
@@ -223,23 +269,34 @@ def resolve_symbol(query):
 
 def mini_chart(name,record,reverse=False):
     series=record.get("series",pd.Series(dtype=float)); ch=record.get("change"); value=record.get("value")
+    high=record.get("high"); low=record.get("low"); label=record.get("label","1일")
     fig=go.Figure()
     if not series.empty:
-        fig.add_trace(go.Scatter(x=list(range(len(series))),y=series,mode="lines",line=dict(width=2.5),hovertemplate="%{y:,.2f}<extra></extra>"))
-    fig.update_layout(height=145,margin=dict(l=4,r=4,t=34,b=4),template="plotly_dark",showlegend=False,title=dict(text=f"{name}<br><span style='font-size:12px'>{fmt(value)} · {('' if ch is None else f'{ch:+.2f}%')}</span>",x=.03,y=.92),xaxis=dict(visible=False),yaxis=dict(visible=False),paper_bgcolor="#111827",plot_bgcolor="#111827")
+        x = series.index if hasattr(series,"index") else list(range(len(series)))
+        fig.add_trace(go.Scatter(x=x,y=series,mode="lines",line=dict(width=2.35),fill="tozeroy",fillcolor="rgba(99,102,241,.08)",hovertemplate="%{x}<br>%{y:,.2f}<extra></extra>"))
+    subtitle = "—" if ch is None else f"{ch:+.2f}%"
+    range_text = "" if high is None or low is None else f"고 {high:,.2f} · 저 {low:,.2f}"
+    fig.update_layout(height=172,margin=dict(l=8,r=8,t=52,b=12),template="plotly_dark",showlegend=False,
+        title=dict(text=f"<b>{name}</b><br><span style='font-size:12px'>{fmt(value)} · {subtitle}</span><br><span style='font-size:10px;color:#94a3b8'>{label} · {range_text}</span>",x=.03,y=.96),
+        xaxis=dict(visible=False,fixedrange=True),yaxis=dict(visible=False,fixedrange=True),paper_bgcolor="#111827",plot_bgcolor="#111827",hovermode="x unified")
     return fig
 
-def market_cards(data,names,kind_map=None,extra=None):
-    cards=[]
+def market_panel(title,data,names,kind_map=None,extra_rows=None):
+    rows=[]
     for name in names:
-        r=data.get(name,{}); v=r.get("value"); ch=r.get("change"); css="up" if (ch or 0)>=0 else "down"; kind=(kind_map or {}).get(name,"number")
-        cards.append(f'<div class="card"><div class="name">{name}</div><div class="value">{fmt(v,kind)}</div><div class="{css}">{"데이터 없음" if ch is None else f"{ch:+.2f}%"}</div>{extra.get(name,"") if extra else ""}</div>')
-    return ''.join(cards)
+        r=data.get(name,{})
+        v=r.get("value"); ch=r.get("change"); kind=(kind_map or {}).get(name,"number")
+        css="up" if (ch or 0)>0 else "down" if (ch or 0)<0 else "neutral"
+        change_text="N/A" if ch is None else f"{ch:+.2f}%"
+        rows.append(f'<div class="market-row"><div class="asset">{name}</div><div class="price">{fmt(v,kind)}</div><div class="change {css}">{change_text}</div></div>')
+    if extra_rows:
+        rows.extend(extra_rows)
+    return f'<div class="market-panel"><div class="market-panel-title">{title}</div>{"".join(rows)}</div>'
 
 st.markdown(f'<section class="hero"><span class="pill">{VERSION} · MARKET FIRST</span><h1>{APP_NAME}</h1><p>시장 → 종목 → 진입구간을 한 화면에서 빠르게 읽는 반응형 투자 대시보드</p></section>',unsafe_allow_html=True)
 
 with st.spinner("시장 환경을 불러오고 있습니다…"):
-    idx=market_history(MARKET_INDEX); tsy=market_history(TREASURIES); cmd=market_history(COMMODITIES); crd=market_history(CREDIT); fx=market_history(FX_CRYPTO)
+    idx=market_intraday(MARKET_INDEX); tsy=market_history(TREASURIES); cmd=market_history(COMMODITIES); crd=market_history(CREDIT); fx=market_history(FX_CRYPTO)
 market_score,market_label,temp,market_pos,market_risk=market_temperature(idx,tsy,crd,fx)
 
 st.markdown('<div class="section-title">시장 환경</div>',unsafe_allow_html=True)
@@ -256,20 +313,20 @@ if tsy.get("미국채 10년",{}).get("value") is not None and tsy.get("미국채
     spread=tsy["미국채 10년"]["value"]-tsy["미국채 2년"]["value"]
 extra={"미국채 10년":f'<div class="muted">10Y-2Y {spread:+.2f}%p</div>' if spread is not None else ''}
 
-c1,c2,c3,c4=st.columns(4)
-with c1:
-    st.markdown("##### 미국채")
-    st.markdown('<div class="market-table">'+market_cards(tsy,TREASURIES,{k:"yield" for k in TREASURIES},extra)+'</div>',unsafe_allow_html=True)
-with c2:
-    st.markdown("##### 원자재")
-    st.markdown('<div class="market-table">'+market_cards(cmd,COMMODITIES)+'</div>',unsafe_allow_html=True)
-with c3:
-    st.markdown("##### 신용시장")
-    st.markdown('<div class="market-table">'+market_cards(crd,CREDIT)+'</div>',unsafe_allow_html=True)
-with c4:
-    st.markdown("##### 환율·가상자산")
-    kinds={"원/달러":"krw","비트코인":"crypto","이더리움":"crypto"}
-    st.markdown('<div class="market-table">'+market_cards(fx,FX_CRYPTO,kinds)+'</div>',unsafe_allow_html=True)
+spread_row=[]
+if spread is not None:
+    spread_row=[f'<div class="market-row"><div class="asset">10Y-2Y 스프레드</div><div class="price">{spread:+.2f}%p</div><div class="change neutral">곡선</div></div>']
+kinds={"원/달러":"krw","비트코인":"crypto","이더리움":"crypto"}
+market_html=(
+    '<div class="market-grid">'+
+    market_panel("미국채",tsy,list(TREASURIES),{k:"yield" for k in TREASURIES},spread_row)+
+    market_panel("원자재",cmd,list(COMMODITIES),{k:"money" for k in COMMODITIES})+
+    market_panel("신용시장",crd,list(CREDIT),{k:"money" for k in CREDIT})+
+    market_panel("환율·가상자산",fx,list(FX_CRYPTO),kinds)+
+    '</div>'
+)
+st.markdown(market_html,unsafe_allow_html=True)
+st.caption("지수 차트는 미국 장중에는 5분 간격 1일 흐름을 우선 표시하며, 장중 데이터가 없으면 최근 5일 일봉으로 자동 전환됩니다.")
 
 st.divider()
 st.markdown('<div class="section-title">종목 검색</div>',unsafe_allow_html=True)
